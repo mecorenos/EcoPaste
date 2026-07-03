@@ -81,6 +81,10 @@ pub struct PairingState {
 impl PairingState {
     pub fn start_pairing_mode(&self) -> PairingSession {
         let now = Utc::now();
+        if let Some(session) = self.active_listening_session(now) {
+            return session;
+        }
+
         let record = PairingRecord {
             session_id: Uuid::new_v4().to_string(),
             direction: PairingDirection::Listening,
@@ -297,6 +301,23 @@ impl PairingState {
         session
     }
 
+    fn active_listening_session(&self, now: DateTime<Utc>) -> Option<PairingSession> {
+        let mut sessions = self.sessions.write().expect("pairing sessions poisoned");
+        for record in sessions.values_mut() {
+            expire_if_needed(record, now);
+            if record.direction == PairingDirection::Listening
+                && matches!(
+                    record.status,
+                    PairingSessionStatus::Pending | PairingSessionStatus::Approved
+                )
+            {
+                return Some(record_to_session(record, now));
+            }
+        }
+
+        None
+    }
+
     fn update_record(
         &self,
         session_id: &str,
@@ -505,6 +526,17 @@ mod tests {
 
         assert_eq!(rejected.status, PairingSessionStatus::Rejected);
         assert!(state.approve(&session.session_id, None).is_err());
+    }
+
+    #[test]
+    fn pairing_mode_reuses_active_listening_session() {
+        let state = PairingState::default();
+        let first = state.start_pairing_mode();
+        let second = state.start_pairing_mode();
+
+        assert_eq!(first.session_id, second.session_id);
+        assert_eq!(second.direction, PairingDirection::Listening);
+        assert_eq!(second.status, PairingSessionStatus::Pending);
     }
 
     #[test]

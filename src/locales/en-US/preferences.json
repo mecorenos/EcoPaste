@@ -751,6 +751,8 @@
         "listening": "Waiting for pairing",
         "outgoing": "Pairing request sent"
       },
+      "listeningDescription": "Nearby discovery is on and this device accepts requests until {{expiresAt}}",
+      "listeningTitle": "Pairing Mode on This Device",
       "status": {
         "approved": "Approved",
         "expired": "Expired",

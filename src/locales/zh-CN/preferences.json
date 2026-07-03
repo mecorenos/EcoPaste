@@ -751,6 +751,8 @@
         "listening": "正在等待配对",
         "outgoing": "已发起配对请求"
       },
+      "listeningDescription": "已允许附近发现，等待其他设备请求，{{expiresAt}} 前有效",
+      "listeningTitle": "本机配对模式",
       "status": {
         "approved": "已同意",
         "expired": "已过期",

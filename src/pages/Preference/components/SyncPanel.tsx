@@ -121,6 +121,15 @@ const SyncPanel: FC<SyncPanelProps> = (props) => {
 
   const upsertPairingSession = (session: PairingSession) => {
     setPairingSessions((currentSessions) => {
+      if (session.direction === "listening") {
+        return [
+          session,
+          ...currentSessions.filter((item) => {
+            return item.direction !== "listening";
+          }),
+        ].slice(0, 5);
+      }
+
       const exists = currentSessions.some((item) => {
         return item.sessionId === session.sessionId;
       });
@@ -225,8 +234,13 @@ const SyncPanel: FC<SyncPanelProps> = (props) => {
     setLoadingAction("pairingMode");
 
     try {
+      if (!settings.sync.discoverable) {
+        await updateSyncSettings({ discoverable: true });
+      }
+
       const session = await startPairingMode();
       upsertPairingSession(session);
+      await refreshSyncData();
     } finally {
       setLoadingAction(null);
     }
@@ -627,18 +641,28 @@ interface PairingSessionListProps {
 const PairingSessionList: FC<PairingSessionListProps> = (props) => {
   const { loadingAction, sessions, onApprove, onReject } = props;
   const { t } = useTranslation("preferences");
+  const listeningSession =
+    sessions.find((session) => {
+      return session.direction === "listening";
+    }) ?? null;
+  const peerSessions = sessions.filter((session) => {
+    return session.direction !== "listening";
+  });
 
-  if (sessions.length === 0) return null;
+  if (!listeningSession && peerSessions.length === 0) return null;
 
   return (
     <div className="p-4">
       <SectionTitle
         icon="i-lucide:badge-check"
         title={t("sync.pairing.title")}
-        value={sessions.length}
+        value={peerSessions.length + (listeningSession ? 1 : 0)}
       />
       <div className="mt-3 divide-y divide-ant-split overflow-hidden rounded-1.5 border border-ant-border-secondary">
-        {sessions.map((session) => {
+        {listeningSession ? (
+          <ListeningPairingSession session={listeningSession} />
+        ) : null}
+        {peerSessions.map((session) => {
           const handleApprove = () => {
             void onApprove(session);
           };
@@ -687,6 +711,30 @@ const PairingSessionList: FC<PairingSessionListProps> = (props) => {
           );
         })}
       </div>
+    </div>
+  );
+};
+
+interface ListeningPairingSessionProps {
+  session: PairingSession;
+}
+
+const ListeningPairingSession: FC<ListeningPairingSessionProps> = (props) => {
+  const { session } = props;
+  const { t } = useTranslation("preferences");
+
+  return (
+    <div className="flex items-center gap-3 px-3 py-2.5">
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-1.5 bg-ant-fill-secondary text-ant-tertiary text-lg">
+        <i aria-hidden="true" className="i-lucide:badge-check" />
+      </span>
+      <DeviceBody
+        description={t("sync.pairing.listeningDescription", {
+          expiresAt: formatPairingExpiresAt(session.expiresAt),
+        })}
+        name={t("sync.pairing.listeningTitle")}
+      />
+      <Tag>{t(`sync.pairing.status.${session.status}`)}</Tag>
     </div>
   );
 };
@@ -821,4 +869,14 @@ function pairingDescription(
   }
 
   return t(`sync.pairing.direction.${session.direction}`);
+}
+
+function formatPairingExpiresAt(value: string) {
+  const timestamp = Date.parse(value);
+  if (Number.isNaN(timestamp)) return value;
+
+  return new Date(timestamp).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
