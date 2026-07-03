@@ -132,6 +132,9 @@
       "source": {
         "title": "App Filters"
       },
+      "syncDevices": {
+        "title": "Device Sync"
+      },
       "updates": {
         "title": "Updates"
       },
@@ -558,6 +561,13 @@
           "title": "Ignored Apps"
         }
       },
+      "sync": {
+        "devices": {
+          "controlLabel": "Manage",
+          "description": "Manage LAN sync, nearby devices, pairing sessions, and trusted devices.",
+          "title": "Sync Devices"
+        }
+      },
       "updates": {
         "autoCheck": {
           "description": "Periodically check whether a new EcoPaste version is available.",
@@ -649,6 +659,9 @@
       "shortcuts": {
         "title": "Shortcuts"
       },
+      "sync": {
+        "title": "Sync"
+      },
       "workflow": {
         "title": "Interface"
       }
@@ -677,5 +690,89 @@
     "reset": "Reset to default directory",
     "resetConfirmContent": "EcoPaste will move the current history database, settings, and resource cache back to the default data directory, then delete the current custom data directory after migration succeeds.",
     "resetConfirmTitle": "Reset Data Directory"
+  },
+  "sync": {
+    "actions": {
+      "approve": "Approve",
+      "pair": "Pair",
+      "pairingMode": "Start Pairing Mode",
+      "reject": "Reject",
+      "revoke": "Revoke",
+      "scan": "Refresh Nearby Devices",
+      "syncNow": "Sync Now"
+    },
+    "controls": {
+      "deviceName": {
+        "description": "The name shown to nearby devices and pairing requests.",
+        "placeholder": "EcoPaste Device",
+        "title": "Device Name"
+      },
+      "discoverable": {
+        "description": "Allow EcoPaste devices on the same LAN to discover this device.",
+        "title": "Nearby Discovery"
+      },
+      "enabled": {
+        "description": "EcoPaste creates a device identity, listens for connections, and syncs data only after this is on.",
+        "title": "LAN Sync"
+      },
+      "syncImages": {
+        "description": "Sync image records and their original image resources.",
+        "title": "Sync Images"
+      },
+      "syncSensitive": {
+        "description": "Off by default; when on, records marked as sensitive may be synced.",
+        "title": "Sync Sensitive Content"
+      },
+      "syncText": {
+        "description": "Sync plain text, HTML, and RTF text records.",
+        "title": "Sync Text"
+      }
+    },
+    "device": {
+      "unknown": "Unknown device"
+    },
+    "metrics": {
+      "localDevice": "Local Device ID",
+      "nearby": "Nearby Devices",
+      "none": "Not created",
+      "paired": "Trusted Devices"
+    },
+    "nearby": {
+      "empty": "No nearby devices found yet",
+      "title": "Nearby Devices"
+    },
+    "paired": {
+      "empty": "No trusted devices yet",
+      "title": "Trusted Devices"
+    },
+    "pairing": {
+      "direction": {
+        "incoming": "Incoming pairing request",
+        "listening": "Waiting for pairing",
+        "outgoing": "Pairing request sent"
+      },
+      "status": {
+        "approved": "Approved",
+        "expired": "Expired",
+        "pending": "Waiting",
+        "rejected": "Rejected",
+        "trusted": "Trusted"
+      },
+      "title": "Pairing Sessions",
+      "verify": "Confirm that both devices show the same verification code"
+    },
+    "platform": {
+      "macos": "macOS",
+      "windows": "Windows"
+    },
+    "revoke": {
+      "content": "After revoking {{name}}, this device cannot start new sync sessions. Local history will not be deleted.",
+      "ok": "Revoke Trust",
+      "title": "Revoke Device Trust"
+    },
+    "status": {
+      "disabled": "Disabled",
+      "enabled": "Enabled"
+    }
   }
 }

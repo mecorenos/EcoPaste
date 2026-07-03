@@ -87,6 +87,16 @@ export interface Shortcuts {
   winV: boolean;
 }
 
+export interface SyncSettings {
+  enabled: boolean;
+  deviceName: string;
+  discoverable: boolean;
+  syncText: boolean;
+  syncImages: boolean;
+  syncFiles: boolean;
+  syncSensitive: boolean;
+}
+
 export interface Content {
   autoPaste: AutoPaste;
   middleClick: MiddleClickAction;
@@ -209,6 +219,7 @@ export interface Settings {
   appearance: Appearance;
   shortcuts: Shortcuts;
   clipboard: Clipboard;
+  sync: SyncSettings;
   onboarding: Onboarding;
   update: Update;
 }

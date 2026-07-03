@@ -2,7 +2,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::core::Result;
 use crate::settings::{Settings, SettingsStore};
-use crate::{admin, autostart, shortcut, tray, window};
+use crate::{admin, autostart, shortcut, sync, tray, window};
 
 /// 与前端 `src/constants/events.ts` 的 `TAURI_EVENT.SETTINGS_UPDATED` 一一对应。
 const SETTINGS_UPDATED_EVENT: &str = "settings://updated";
@@ -50,6 +50,17 @@ pub async fn update_settings(app: AppHandle, patch: serde_json::Value) -> Result
                 .is_some_and(|g| g.contains_key("runAsAdmin"))
         })
         .unwrap_or(false);
+    let touches_sync = patch_obj.map(|m| m.contains_key("sync")).unwrap_or(false);
+
+    if patch_obj
+        .and_then(|m| m.get("sync"))
+        .and_then(|v| v.as_object())
+        .and_then(|sync| sync.get("enabled"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        sync::device::IdentityStore::new(&app)?.load_or_create()?;
+    }
 
     let next = app.state::<SettingsStore>().update(patch)?;
 
@@ -69,6 +80,14 @@ pub async fn update_settings(app: AppHandle, patch: serde_json::Value) -> Result
         admin::sync_scheduled_task(next.general.run_as_admin);
     }
 
+    if touches_sync {
+        app.state::<sync::discovery::DiscoveryRuntime>()
+            .sync_with_settings(&app, &next.sync);
+        app.state::<sync::transport::TransportRuntime>()
+            .sync_with_settings(&app, &next.sync)
+            .await;
+    }
+
     emit_settings_updated(&app, &next);
 
     Ok(next)
@@ -80,6 +99,9 @@ pub async fn reset_settings(app: AppHandle) -> Result<Settings> {
     let next = app.state::<SettingsStore>().reset()?;
 
     apply_reset_side_effects(&app, &next);
+    app.state::<sync::transport::TransportRuntime>()
+        .sync_with_settings(&app, &next.sync)
+        .await;
     emit_settings_updated(&app, &next);
 
     Ok(next)
@@ -103,6 +125,8 @@ fn apply_reset_side_effects(app: &AppHandle, settings: &Settings) {
         log::warn!("reset taskbar icon failed: {err}");
     }
 
+    app.state::<sync::discovery::DiscoveryRuntime>()
+        .sync_with_settings(app, &settings.sync);
     admin::sync_scheduled_task(settings.general.run_as_admin);
 }
 

@@ -23,7 +23,7 @@ import type {
   ClipboardSubKind,
   UpdateNoteResult,
 } from "@/types/clipboard";
-import type { Settings, SettingsPatch } from "@/types/settings";
+import type { Settings, SettingsPatch, SyncSettings } from "@/types/settings";
 import { getMessageApi, getModalApi } from "@/utils/feedback";
 import { log } from "@/utils/log";
 import { confirmClearClipboardItems } from "./confirmClearClipboardItems";
@@ -260,6 +260,84 @@ export interface AdminLaunchStatus {
   taskReady: boolean;
 }
 
+export interface SyncStatus {
+  enabled: boolean;
+  discoverable: boolean;
+  localDeviceId: string | null;
+  localPublicKey: string | null;
+  pairedDeviceCount: number;
+  discoveredDeviceCount: number;
+}
+
+export type SyncTrustState = "pending" | "trusted" | "revoked";
+export type SyncDevicePlatform = "macos" | "windows";
+export type SyncDiscoverySource = "mdns" | "udpBroadcast" | "manual";
+
+export interface SyncDevice {
+  deviceId: string;
+  displayName: string;
+  platform: SyncDevicePlatform;
+  publicKey: string;
+  trustState: SyncTrustState;
+  lastSeenAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DiscoveredDevice {
+  deviceId: string;
+  instanceId: string;
+  displayName: string;
+  platform: SyncDevicePlatform;
+  address: string;
+  addresses: string[];
+  appVersion: string;
+  features: string[];
+  source: SyncDiscoverySource;
+  lastSeenAt: string;
+  expiresAt: string;
+}
+
+export interface DirectTcpPeerAddress {
+  kind: "directTcp";
+  host: string;
+  port: number;
+}
+
+export type PeerAddress = DirectTcpPeerAddress;
+
+export interface ManualEndpointProbe {
+  endpoint: string;
+  normalizedAddress: string;
+  address: PeerAddress;
+}
+
+export type PairingDirection = "listening" | "outgoing" | "incoming";
+export type PairingSessionStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "expired"
+  | "trusted";
+
+export interface PairingDecision {
+  sessionId: string;
+  verificationCode?: string;
+}
+
+export interface PairingSession {
+  sessionId: string;
+  direction: PairingDirection;
+  status: PairingSessionStatus;
+  peerDeviceId: string | null;
+  peerDisplayName: string | null;
+  peerPlatform: SyncDevicePlatform | null;
+  expiresAt: string;
+  verificationCode: string | null;
+  localApproved: boolean;
+  remoteApproved: boolean;
+}
+
 export interface UpdateDownloadProgress {
   downloaded: number;
   total: number | null;
@@ -476,6 +554,122 @@ export const resetSettings = async () => {
   getMessageApi().success(i18n.t("commands:messages.settingsReset"));
 
   return settings;
+};
+
+/**
+ * 读取同步运行状态。当前仅返回本地基础状态，发现/配对引擎接入后继续扩展。
+ */
+export const getSyncStatus = () => {
+  return call<SyncStatus>(
+    TAURI_COMMAND.GET_SYNC_STATUS,
+    "commands:labels.loadSyncStatus",
+  );
+};
+
+/**
+ * 列出局域网内发现但未必已配对的设备。
+ */
+export const listDiscoveredDevices = () => {
+  return call<DiscoveredDevice[]>(
+    TAURI_COMMAND.LIST_DISCOVERED_DEVICES,
+    "commands:labels.loadSyncDevices",
+  );
+};
+
+/**
+ * 校验并标准化手动输入的同步 endpoint。
+ */
+export const probeSyncEndpoint = (endpoint: string) => {
+  return call<ManualEndpointProbe>(
+    TAURI_COMMAND.PROBE_SYNC_ENDPOINT,
+    "commands:labels.probeSyncEndpoint",
+    { endpoint },
+  );
+};
+
+/**
+ * 列出已信任的同步设备。
+ */
+export const listPairedDevices = () => {
+  return call<SyncDevice[]>(
+    TAURI_COMMAND.LIST_PAIRED_DEVICES,
+    "commands:labels.loadSyncDevices",
+  );
+};
+
+/**
+ * 开启限时配对模式。
+ */
+export const startPairingMode = () => {
+  return call<PairingSession>(
+    TAURI_COMMAND.START_PAIRING_MODE,
+    "commands:labels.startPairingMode",
+  );
+};
+
+/**
+ * 向发现到的设备发起配对请求。
+ */
+export const requestDevicePairing = (deviceId: string) => {
+  return call<PairingSession>(
+    TAURI_COMMAND.REQUEST_DEVICE_PAIRING,
+    "commands:labels.requestDevicePairing",
+    { deviceId },
+  );
+};
+
+/**
+ * 同意配对请求。
+ */
+export const approveDevicePairing = (decision: PairingDecision) => {
+  return call<PairingSession>(
+    TAURI_COMMAND.APPROVE_DEVICE_PAIRING,
+    "commands:labels.approveDevicePairing",
+    { decision },
+  );
+};
+
+/**
+ * 拒绝配对请求。
+ */
+export const rejectDevicePairing = (decision: PairingDecision) => {
+  return call<PairingSession>(
+    TAURI_COMMAND.REJECT_DEVICE_PAIRING,
+    "commands:labels.rejectDevicePairing",
+    { decision },
+  );
+};
+
+/**
+ * 撤销已配对设备的信任，不删除本地历史。
+ */
+export const revokePairedDevice = (deviceId: string) => {
+  return call<void>(
+    TAURI_COMMAND.REVOKE_PAIRED_DEVICE,
+    "commands:labels.revokePairedDevice",
+    { deviceId },
+  );
+};
+
+/**
+ * 提交同步设置补丁；Rust 会包到 `settings.sync` 下持久化。
+ */
+export const updateSyncSettings = (patch: Partial<SyncSettings>) => {
+  return call<Settings>(
+    TAURI_COMMAND.UPDATE_SYNC_SETTINGS,
+    "commands:labels.updateSyncSettings",
+    { patch },
+  );
+};
+
+/**
+ * 手动触发一次同步调度。
+ */
+export const triggerSyncNow = () => {
+  return call<SyncStatus>(
+    TAURI_COMMAND.TRIGGER_SYNC_NOW,
+    "commands:labels.triggerSync",
+  );
 };
 
 /**

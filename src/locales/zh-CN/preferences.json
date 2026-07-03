@@ -132,6 +132,9 @@
       "source": {
         "title": "应用过滤"
       },
+      "syncDevices": {
+        "title": "设备同步"
+      },
       "updates": {
         "title": "更新"
       },
@@ -558,6 +561,13 @@
           "title": "忽略应用"
         }
       },
+      "sync": {
+        "devices": {
+          "controlLabel": "管理",
+          "description": "管理局域网同步、附近设备、配对会话和已信任设备。",
+          "title": "同步设备"
+        }
+      },
       "updates": {
         "autoCheck": {
           "description": "定期检查 EcoPaste 是否有可用的新版本。",
@@ -649,6 +659,9 @@
       "shortcuts": {
         "title": "快捷键"
       },
+      "sync": {
+        "title": "同步"
+      },
       "workflow": {
         "title": "界面"
       }
@@ -677,5 +690,89 @@
     "reset": "还原默认目录",
     "resetConfirmContent": "将把当前历史数据库、设置文件和资源缓存迁回默认数据目录，并在迁移成功后删除当前自定义数据目录。",
     "resetConfirmTitle": "还原默认数据目录"
+  },
+  "sync": {
+    "actions": {
+      "approve": "同意",
+      "pair": "配对",
+      "pairingMode": "开启配对模式",
+      "reject": "拒绝",
+      "revoke": "撤销",
+      "scan": "刷新附近设备",
+      "syncNow": "立即同步"
+    },
+    "controls": {
+      "deviceName": {
+        "description": "附近设备和配对请求中显示的本机名称。",
+        "placeholder": "EcoPaste 设备",
+        "title": "设备名称"
+      },
+      "discoverable": {
+        "description": "允许同一局域网内的 EcoPaste 设备发现本机。",
+        "title": "允许附近发现"
+      },
+      "enabled": {
+        "description": "开启后才会创建设备身份、监听连接或同步数据。",
+        "title": "局域网同步"
+      },
+      "syncImages": {
+        "description": "同步图片记录及其原图资源。",
+        "title": "同步图片"
+      },
+      "syncSensitive": {
+        "description": "默认关闭；开启后会同步已标记为敏感的记录。",
+        "title": "同步敏感内容"
+      },
+      "syncText": {
+        "description": "同步纯文本、HTML 和 RTF 文本记录。",
+        "title": "同步文本"
+      }
+    },
+    "device": {
+      "unknown": "未知设备"
+    },
+    "metrics": {
+      "localDevice": "本机设备 ID",
+      "nearby": "附近设备",
+      "none": "未创建",
+      "paired": "已信任设备"
+    },
+    "nearby": {
+      "empty": "暂未发现附近设备",
+      "title": "附近设备"
+    },
+    "paired": {
+      "empty": "还没有已信任设备",
+      "title": "已信任设备"
+    },
+    "pairing": {
+      "direction": {
+        "incoming": "收到配对请求",
+        "listening": "正在等待配对",
+        "outgoing": "已发起配对请求"
+      },
+      "status": {
+        "approved": "已同意",
+        "expired": "已过期",
+        "pending": "等待确认",
+        "rejected": "已拒绝",
+        "trusted": "已信任"
+      },
+      "title": "配对会话",
+      "verify": "请确认两台设备显示相同验证码"
+    },
+    "platform": {
+      "macos": "macOS",
+      "windows": "Windows"
+    },
+    "revoke": {
+      "content": "撤销 {{name}} 后，该设备将不能再建立新的同步会话。本地历史不会被删除。",
+      "ok": "撤销信任",
+      "title": "撤销设备信任"
+    },
+    "status": {
+      "disabled": "未启用",
+      "enabled": "已启用"
+    }
   }
 }

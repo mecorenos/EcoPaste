@@ -17,6 +17,7 @@ import { translatePreferenceSection } from "../utils/preferenceI18n";
 import PreferenceCountTag from "./PreferenceCountTag";
 import PreferenceSettingRow from "./PreferenceSettingRow";
 import SourceAppsTransfer from "./SourceAppsTransfer";
+import SyncPanel from "./SyncPanel";
 
 interface PreferenceSectionProps {
   highlightedSettingId: string | null;
@@ -56,6 +57,10 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
   } = props;
   const visual = resolveSectionVisual(section.id);
   const sourceAppsSettings = resolveSourceAppsSettings(section.settings);
+
+  if (section.id === "syncDevices") {
+    return <SyncPanel settings={settings} />;
+  }
 
   if (sourceAppsSettings) {
     return (
@@ -191,6 +196,12 @@ function resolveSectionVisual(id: string): SectionVisual {
   if (normalizedId.includes("shortcuts")) {
     return {
       icon: "i-lucide:keyboard",
+    };
+  }
+
+  if (normalizedId.includes("sync")) {
+    return {
+      icon: "i-lucide:radio-tower",
     };
   }
 

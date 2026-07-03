@@ -138,6 +138,19 @@ impl ImageStore {
         self.shard_path(ORIGIN_DIR, shard_key(file_name), file_name)
     }
 
+    /// 判断原图是否已存在。同步接收图片 metadata 时用它决定是否还需要请求 blob。
+    pub fn has_origin(&self, file_name: &str) -> bool {
+        self.origin_path(file_name).is_file()
+    }
+
+    /// 读取原图 PNG 字节。同步发送 blob chunk 时复用现有图片资源布局。
+    pub fn read_origin(&self, file_name: &str) -> Result<Vec<u8>> {
+        let origin_path = self.origin_path(file_name);
+        std::fs::read(&origin_path)
+            .with_context(|| format!("failed to read origin image {origin_path:?}"))
+            .map_err(Into::into)
+    }
+
     /// 由文件名解析缩略图绝对路径。供前端预览取图。
     pub fn thumbnail_path(&self, file_name: &str) -> PathBuf {
         self.shard_path(THUMBNAILS_DIR, shard_key(file_name), file_name)

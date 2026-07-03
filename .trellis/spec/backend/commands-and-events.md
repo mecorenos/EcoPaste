@@ -95,3 +95,121 @@ When adding an event:
 - Define a typed payload at the consuming module.
 - Decide whether hidden or dormant windows should process it immediately or
   defer work until `window://visibility`.
+
+## Scenario: LAN Sync Foundations
+
+### 1. Scope / Trigger
+
+- Trigger: adding or changing LAN sync device discovery, pairing, sync status,
+  settings, protocol envelopes, or sync storage. This spans Rust runtime state,
+  SQLite migrations, Tauri commands/events, TypeScript wrappers, and the
+  Preferences UI.
+
+### 2. Signatures
+
+- Rust commands:
+  - `get_sync_status() -> SyncStatus`
+  - `list_discovered_devices() -> Vec<DiscoveredDevice>`
+  - `probe_sync_endpoint(endpoint: String) -> ManualEndpointProbe`
+  - `list_paired_devices() -> Vec<SyncDevice>`
+  - `start_pairing_mode() -> PairingSession`
+  - `request_device_pairing(device_id: String) -> PairingSession`
+  - `approve_device_pairing(decision: PairingDecision) -> PairingSession`
+  - `reject_device_pairing(decision: PairingDecision) -> PairingSession`
+  - `revoke_paired_device(device_id: String) -> ()`
+  - `update_sync_settings(patch: serde_json::Value) -> Settings`
+  - `trigger_sync_now() -> SyncStatus`
+- Events:
+  - `sync://discovered-devices-updated`
+  - `sync://pairing-requested`
+  - `sync://pairing-updated`
+  - `sync://devices-updated`
+  - `sync://status-updated`
+- Settings shape: `settings.sync.{enabled,deviceName,discoverable,syncText,
+  syncImages,syncFiles,syncSensitive}`. Defaults keep sync disabled,
+  undiscoverable, text/images enabled, files/sensitive disabled.
+- Sync tables: `sync_devices`, `sync_item_state`, `sync_ops`,
+  `sync_peer_cursors`; add them through a new migration only.
+
+### 3. Contracts
+
+- Sync is inert by default. Fresh installs must not advertise, listen, pair, or
+  transmit until `settings.sync.enabled` is true.
+- Rust owns identity generation, discovery, pairing state, trust storage,
+  network listeners, sync op creation, and cursor advancement. React renders
+  command results and sends user intent through wrappers in `src/commands`.
+- Device trust is bound to persistent cryptographic identity, not name, host, IP,
+  port, or a frontend-only flag.
+- Discovery payloads are metadata only. Clipboard payloads or blobs are sent
+  only after trusted authenticated session admission.
+- `clipboard_items.updated_at` remains recent-use time. Sync cursors and remote
+  receipt state use `sync_ops`, `sync_item_state`, and `sync_peer_cursors`.
+- Application sync envelopes are transport-neutral; direct TCP, future relay,
+  and future server WebSocket transports must carry the same message semantics.
+
+### 4. Validation & Error Matrix
+
+- Pairing command while sync is disabled -> user-readable command error.
+- Empty `device_id` or pairing `session_id` -> command validation error before
+  touching storage.
+- `settings.sync.syncFiles = true` -> settings validation error until explicit
+  file transfer is implemented.
+- Unpaired or revoked peer in direct transport handshake -> reject before
+  sending sync deltas or blobs.
+- Remote create for an unsupported kind or sensitive item when disabled -> skip
+  apply and do not advance behavior through `clipboard_items.updated_at`.
+- A previously applied migration file changed in a local dev database -> sqlx
+  startup failure; use a fresh isolated dev data root for manual validation
+  instead of rewriting shipped migrations.
+
+### 5. Good/Base/Bad Cases
+
+- Good: user enables sync, starts time-limited pairing, compares a short code,
+  both sides approve, trust is stored in `sync_devices`, and status/device events
+  make Preferences refresh from commands.
+- Base: sync disabled on a fresh install; Preferences can show disabled status
+  and no local identity without starting discovery or transport listeners.
+- Bad: React imports `invoke`, listens to raw `"sync://..."` strings, stores
+  discovered devices in a global UI database, or sends sync deltas based on
+  mutable IP addresses.
+
+### 6. Tests Required
+
+- Settings defaults and validation: sync disabled by default, `syncFiles` is
+  rejected, missing fields deserialize to defaults.
+- Repository tests with real migrations: trusted-device list/revoke, op sequence
+  allocation, cursor monotonicity, remote create/tombstone idempotency.
+- Discovery tests: version filtering, address parsing, TTL expiry, self-ignore,
+  UDP source-address normalization.
+- Pairing tests: expiry, duplicate/rate limit, transcript mismatch, reject, and
+  trust commit only after both approvals.
+- Transport/protocol tests: trusted loopback accepted, untrusted peer rejected,
+  protocol version negotiation, envelope round trips.
+- Frontend checks: `pnpm lint`, `pnpm tsc`, and Preferences manual flow for
+  enable, discover, pair, revoke, disabled/error states.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```tsx
+await invoke("request_device_pairing", { deviceId });
+listen("sync://devices-updated", refresh);
+```
+
+```rust
+// Wrong cursor: this refreshes recent-use ordering and conflates sync receipt.
+UPDATE clipboard_items SET updated_at = ? WHERE id = ?;
+```
+
+#### Correct
+
+```tsx
+const session = await requestDevicePairing(device.deviceId);
+useTauriListen<PairingSession>(TAURI_EVENT.SYNC_PAIRING_UPDATED, handleEvent);
+```
+
+```rust
+// Correct cursor: sync state is independent from clipboard recent-use time.
+store::advance_peer_received_cursor(pool, peer_device_id, seq).await?;
+```

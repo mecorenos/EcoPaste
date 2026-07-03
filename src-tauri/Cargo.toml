@@ -36,7 +36,7 @@ blake3 = "1"
 clipboard-rs = { git = "https://github.com/ayangweb/clipboard-rs", branch = "feat/configurable-watch-interval" }
 uuid = { version = "1", features = ["v4"] }
 regex = "1"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["rt", "time"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"
@@ -55,6 +55,7 @@ walkdir = "2"
 tempfile = "3"
 argon2 = { version = "0.5", features = ["std"] }
 chacha20poly1305 = { version = "0.10", features = ["std"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand = "0.8"
 zeroize = "1"
 url = "2"

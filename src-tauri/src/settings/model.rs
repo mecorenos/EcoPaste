@@ -17,6 +17,7 @@ pub struct Settings {
     pub appearance: Appearance,
     pub shortcuts: Shortcuts,
     pub clipboard: Clipboard,
+    pub sync: SyncSettings,
     pub onboarding: Onboarding,
     pub update: Update,
 }
@@ -134,6 +135,34 @@ impl Default for Shortcuts {
             open_clipboard: "Alt+C".into(),
             open_preference: "Alt+X".into(),
             win_v: false,
+        }
+    }
+}
+
+/// 局域网多设备同步设置。同步默认完全关闭；Rust 网络层只在用户显式启用后初始化。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SyncSettings {
+    pub enabled: bool,
+    pub device_name: String,
+    pub discoverable: bool,
+    pub sync_text: bool,
+    pub sync_images: bool,
+    /// 首版不同步文件/文件夹剪贴板；保留字段用于未来显式文件传输能力。
+    pub sync_files: bool,
+    pub sync_sensitive: bool,
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            device_name: String::new(),
+            discoverable: false,
+            sync_text: true,
+            sync_images: true,
+            sync_files: false,
+            sync_sensitive: false,
         }
     }
 }

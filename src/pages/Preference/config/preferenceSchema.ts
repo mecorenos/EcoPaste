@@ -765,6 +765,22 @@ export const preferenceTabs: PreferenceTab[] = [
     ],
   },
   {
+    icon: "i-lucide:radio-tower",
+    id: "sync",
+    sections: [
+      {
+        id: "syncDevices",
+        settings: [
+          {
+            control: { type: "status" },
+            id: "sync.devices",
+            keywords: ["sync", "lan", "device", "pair", "nearby", "clipboard"],
+          },
+        ],
+      },
+    ],
+  },
+  {
     icon: "i-lucide:database",
     id: "data",
     sections: [

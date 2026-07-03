@@ -29,6 +29,7 @@ use crate::db::apps::upsert_app;
 use crate::db::items::{upsert_item, UpsertResult};
 use crate::db::models::{ClipboardApp, ClipboardItem};
 use crate::settings::SettingsStore;
+use crate::sync::{device::IdentityStore, engine};
 
 /// 剪贴板更新事件名。前端监听此事件后增量刷新 / 重新拉取列表。
 pub const CLIPBOARD_UPDATED_EVENT: &str = "clipboard://updated";
@@ -117,6 +118,7 @@ pub async fn persist_and_notify(
         }
     }
     let result = upsert_item(pool, &item_to_write).await?;
+    record_sync_create_if_needed(app, pool, &item_to_write, &result).await;
     sound::maybe_play_copy(app);
     if let Err(err) = app.emit(
         CLIPBOARD_UPDATED_EVENT,
@@ -129,6 +131,47 @@ pub async fn persist_and_notify(
         log::warn!("emit {CLIPBOARD_UPDATED_EVENT} failed: {err}");
     }
     Ok(result)
+}
+
+async fn record_sync_create_if_needed(
+    app: &AppHandle,
+    pool: &SqlitePool,
+    item: &ClipboardItem,
+    result: &UpsertResult,
+) {
+    if result.deduplicated {
+        return;
+    }
+
+    let Some(settings_store) = app.try_state::<SettingsStore>() else {
+        return;
+    };
+    let settings = settings_store.snapshot().sync;
+    if !settings.enabled {
+        return;
+    }
+
+    let identity = match IdentityStore::new(app).and_then(|store| store.load_or_create()) {
+        Ok(identity) => identity,
+        Err(err) => {
+            log::warn!("sync identity unavailable while recording clipboard create: {err:?}");
+            return;
+        }
+    };
+
+    let image_store = app.try_state::<ImageStore>();
+    let image_store = image_store.as_deref();
+    if let Err(err) = engine::record_local_clipboard_create_with_blobs(
+        pool,
+        &identity.device_id,
+        item,
+        &settings,
+        image_store,
+    )
+    .await
+    {
+        log::warn!("record local clipboard sync create failed: {err:?}");
+    }
 }
 
 /// 启动监听：注册 [`WritebackGuard`] / [`ImageStore`] / [`AppIconStore`] 到 Tauri `State`

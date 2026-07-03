@@ -184,6 +184,7 @@ fn write_atomic(path: &Path, settings: &Settings) -> Result<()> {
 /// 校验设置之间的跨字段约束，避免非法配置写入磁盘。
 fn validate_settings(settings: &Settings) -> Result<()> {
     validate_window_open_group(&settings.clipboard.window.select_group_on_open)?;
+    validate_sync_settings(settings)?;
 
     let open_clipboard = normalize_shortcut_value(&settings.shortcuts.open_clipboard);
     let open_preference = normalize_shortcut_value(&settings.shortcuts.open_preference);
@@ -195,6 +196,17 @@ fn validate_settings(settings: &Settings) -> Result<()> {
     if open_clipboard == open_preference {
         return Err(AppError::Other(anyhow::anyhow!(
             "global shortcuts must be unique"
+        )));
+    }
+
+    Ok(())
+}
+
+/// 首版同步不支持文件/文件夹剪贴板，防止手改配置绕过 UI 后产生路径泄露预期。
+fn validate_sync_settings(settings: &Settings) -> Result<()> {
+    if settings.sync.sync_files {
+        return Err(AppError::Other(anyhow::anyhow!(
+            "file clipboard sync is not available yet"
         )));
     }
 
@@ -346,12 +358,26 @@ mod tests {
             parsed.clipboard.window.select_group_on_open,
             crate::settings::WINDOW_OPEN_SELECTION_PRESERVE
         );
+        assert!(!parsed.sync.enabled);
+        assert!(!parsed.sync.discoverable);
+        assert!(parsed.sync.sync_text);
+        assert!(parsed.sync.sync_images);
+        assert!(!parsed.sync.sync_files);
+        assert!(!parsed.sync.sync_sensitive);
     }
 
     #[test]
     fn validate_settings_rejects_invalid_open_group_selection() {
         let mut settings = Settings::default();
         settings.clipboard.window.select_group_on_open = "invalid".to_owned();
+
+        assert!(validate_settings(&settings).is_err());
+    }
+
+    #[test]
+    fn validate_settings_rejects_file_sync_until_supported() {
+        let mut settings = Settings::default();
+        settings.sync.sync_files = true;
 
         assert!(validate_settings(&settings).is_err());
     }

@@ -15,6 +15,7 @@ mod menu;
 mod mouse;
 mod settings;
 mod shortcut;
+pub mod sync;
 mod tray;
 mod update;
 mod window;
@@ -154,6 +155,17 @@ pub fn run() {
             commands::resume_global_shortcuts,
             commands::update_settings,
             commands::reset_settings,
+            commands::get_sync_status,
+            commands::list_discovered_devices,
+            commands::probe_sync_endpoint,
+            commands::list_paired_devices,
+            commands::start_pairing_mode,
+            commands::request_device_pairing,
+            commands::approve_device_pairing,
+            commands::reject_device_pairing,
+            commands::revoke_paired_device,
+            commands::update_sync_settings,
+            commands::trigger_sync_now,
             commands::export_history_backup,
             commands::inspect_history_backup,
             commands::take_pending_backup,
@@ -189,6 +201,10 @@ pub fn run() {
                 err
             })?;
             handle.manage(window_state_store);
+            handle.manage(sync::discovery::DiscoveryState::new());
+            handle.manage(sync::discovery::DiscoveryRuntime::default());
+            handle.manage(sync::pairing::PairingState::default());
+            handle.manage(sync::transport::TransportRuntime::default());
 
             handle.manage(window::lifecycle::WindowLifecycleManager::new());
             update::init(&handle);
@@ -197,14 +213,22 @@ pub fn run() {
                 log::error!("settings initialization failed: {err:?}");
                 err
             })?;
+            handle
+                .state::<sync::discovery::DiscoveryRuntime>()
+                .sync_with_settings(&handle, &settings.sync);
 
             let handle_db = handle.clone();
+            let sync_settings = settings.sync.clone();
             tauri::async_runtime::block_on(async move {
                 let pool = db::init(&handle_db).await.map_err(|err| {
                     log::error!("database initialization failed: {err:?}");
                     err
                 })?;
                 handle_db.manage(db::DatabaseState::new(pool));
+                handle_db
+                    .state::<sync::transport::TransportRuntime>()
+                    .sync_with_settings(&handle_db, &sync_settings)
+                    .await;
                 clipboard::init(&handle_db)?;
                 Ok::<_, anyhow::Error>(())
             })?;
