@@ -13,18 +13,26 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context};
 use sqlx::SqlitePool;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::core::{AppError, Result};
+use crate::db::models::Platform;
 use crate::db::DatabaseState;
 use crate::settings::SyncSettings;
 use crate::sync::device::{IdentityStore, LocalIdentity};
 use crate::sync::discovery::{PeerAddress, DEFAULT_DIRECT_TCP_PORT};
+use crate::sync::pairing::{PairingPeer, PairingState};
 use crate::sync::protocol::{
-    close_envelope, default_capabilities, CloseReason, HelloPayload, ProtocolEnvelope,
-    TransportKind, ENVELOPE_VERSION, MESSAGE_CONTROL_CLOSE, MESSAGE_HELLO,
+    close_envelope, default_capabilities, CloseReason, HelloPayload, PairingApprovePayload,
+    PairingRequestPayload, PairingResponsePayload, ProtocolEnvelope, TransportKind,
+    ENVELOPE_VERSION, MESSAGE_CONTROL_CLOSE, MESSAGE_HELLO, MESSAGE_PAIRING_APPROVE,
+    MESSAGE_PAIRING_REQUEST, MESSAGE_PAIRING_RESPONSE,
 };
 use crate::sync::store::{self, TrustState};
+use crate::sync::{
+    PairingSession, SYNC_DEVICES_UPDATED_EVENT, SYNC_PAIRING_REQUESTED_EVENT,
+    SYNC_PAIRING_UPDATED_EVENT,
+};
 
 const FRAME_LIMIT_BYTES: usize = 1024 * 1024;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
@@ -46,6 +54,13 @@ pub struct HandshakeResult {
     pub remote_app_version: String,
     pub negotiated_version: u16,
     pub capabilities: Vec<String>,
+}
+
+pub struct PairingExchange {
+    pub session_id: String,
+    pub local_nonce: String,
+    pub peer_nonce: String,
+    pub peer: PairingPeer,
 }
 
 impl TransportRuntime {
@@ -75,7 +90,7 @@ impl TransportRuntime {
         }
 
         stop_runner(runner.take());
-        match spawn_listener(pool, identity, device_name) {
+        match spawn_listener(app.clone(), pool, identity, device_name) {
             Ok(next) => {
                 *runner = Some(next);
             }
@@ -133,7 +148,93 @@ pub fn connect_and_hello(
     }
 }
 
+pub fn request_pairing(
+    address: &PeerAddress,
+    local: &LocalIdentity,
+    device_name: &str,
+) -> Result<PairingExchange> {
+    let socket_addr = peer_socket_addr(address)?;
+    let mut stream = TcpStream::connect_timeout(&socket_addr, SOCKET_TIMEOUT)
+        .with_context(|| format!("failed to connect to sync peer {socket_addr}"))?;
+    configure_stream(&stream)?;
+
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let local_nonce = uuid::Uuid::new_v4().to_string();
+    write_envelope(
+        &mut stream,
+        &ProtocolEnvelope::new_json(
+            MESSAGE_PAIRING_REQUEST,
+            &local.device_id,
+            PairingRequestPayload {
+                session_id: session_id.clone(),
+                device_id: local.device_id.clone(),
+                device_name: normalized_device_name(device_name),
+                platform: current_platform(),
+                public_key: local.public_key.clone(),
+                nonce: local_nonce.clone(),
+            },
+        )?,
+    )?;
+
+    let response = read_envelope(&mut stream)?;
+    match response.message_type.as_str() {
+        MESSAGE_PAIRING_RESPONSE => {
+            let payload: PairingResponsePayload = response.decode_payload()?;
+            if payload.session_id != session_id {
+                return Err(AppError::Other(anyhow!(
+                    "pairing response does not match the request"
+                )));
+            }
+
+            Ok(PairingExchange {
+                session_id,
+                local_nonce,
+                peer_nonce: payload.nonce,
+                peer: PairingPeer {
+                    device_id: payload.device_id,
+                    display_name: payload.device_name,
+                    platform: payload.platform,
+                    public_key: Some(payload.public_key),
+                },
+            })
+        }
+        MESSAGE_CONTROL_CLOSE => {
+            let close: crate::sync::protocol::ClosePayload = response.decode_payload()?;
+            Err(AppError::Other(anyhow!(close.message)))
+        }
+        _ => Err(AppError::Other(anyhow!(
+            "sync peer returned an unsupported pairing response"
+        ))),
+    }
+}
+
+pub fn send_pairing_approval(
+    address: &PeerAddress,
+    local: &LocalIdentity,
+    session: &PairingSession,
+) -> Result<()> {
+    let socket_addr = peer_socket_addr(address)?;
+    let mut stream = TcpStream::connect_timeout(&socket_addr, SOCKET_TIMEOUT)
+        .with_context(|| format!("failed to connect to sync peer {socket_addr}"))?;
+    configure_stream(&stream)?;
+    write_envelope(
+        &mut stream,
+        &ProtocolEnvelope::new_json(
+            MESSAGE_PAIRING_APPROVE,
+            &local.device_id,
+            PairingApprovePayload {
+                session_id: session.session_id.clone(),
+                device_id: local.device_id.clone(),
+                verification_code: session.verification_code.clone(),
+            },
+        )?,
+    )?;
+
+    Ok(())
+}
+
 fn spawn_listener(
+    app: AppHandle,
     pool: SqlitePool,
     local: LocalIdentity,
     device_name: String,
@@ -149,7 +250,7 @@ fn spawn_listener(
     let local_device_id = local.device_id.clone();
     let thread = thread::Builder::new()
         .name("ecopaste-sync-transport".to_owned())
-        .spawn(move || run_listener(listener, pool, local, device_name, thread_shutdown))
+        .spawn(move || run_listener(app, listener, pool, local, device_name, thread_shutdown))
         .context("failed to spawn direct TCP sync listener")?;
 
     Ok(TransportRunner {
@@ -160,6 +261,7 @@ fn spawn_listener(
 }
 
 fn run_listener(
+    app: AppHandle,
     listener: TcpListener,
     pool: SqlitePool,
     local: LocalIdentity,
@@ -168,14 +270,20 @@ fn run_listener(
 ) {
     while !shutdown.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, _addr)) => {
+            Ok((stream, remote_addr)) => {
                 let pool = pool.clone();
+                let app = app.clone();
                 let local = local.clone();
                 let device_name = device_name.clone();
                 thread::spawn(move || {
-                    if let Err(err) =
-                        handle_incoming_trusted_stream(stream, &pool, &local, &device_name)
-                    {
+                    if let Err(err) = handle_incoming_transport_stream(
+                        &app,
+                        stream,
+                        remote_addr,
+                        &pool,
+                        &local,
+                        &device_name,
+                    ) {
                         log::debug!("direct TCP sync handshake failed: {err:?}");
                     }
                 });
@@ -191,17 +299,49 @@ fn run_listener(
     }
 }
 
-fn handle_incoming_trusted_stream(
-    stream: TcpStream,
+fn handle_incoming_transport_stream(
+    app: &AppHandle,
+    mut stream: TcpStream,
+    remote_addr: SocketAddr,
     pool: &SqlitePool,
     local: &LocalIdentity,
     device_name: &str,
-) -> Result<HandshakeResult> {
-    handle_incoming_stream(stream, local, device_name, |hello| {
-        block_on_trust_check(pool, hello)
-    })
+) -> Result<()> {
+    configure_stream(&stream)?;
+    let envelope = read_envelope(&mut stream)?;
+    match envelope.message_type.as_str() {
+        MESSAGE_HELLO => {
+            handle_incoming_hello_envelope(
+                &mut stream,
+                envelope,
+                |hello| block_on_trust_check(pool, hello),
+                local,
+                device_name,
+            )?;
+        }
+        MESSAGE_PAIRING_REQUEST => {
+            handle_pairing_request(app, &mut stream, remote_addr, envelope, local, device_name)?;
+        }
+        MESSAGE_PAIRING_APPROVE => {
+            handle_pairing_approval(app, envelope, pool)?;
+        }
+        _ => {
+            write_close(
+                &mut stream,
+                &local.device_id,
+                CloseReason::InvalidMessage,
+                "sync peer sent an unsupported message",
+            )?;
+            return Err(AppError::Other(anyhow!(
+                "sync peer sent an unsupported message"
+            )));
+        }
+    }
+
+    Ok(())
 }
 
+#[cfg(test)]
 fn handle_incoming_stream(
     mut stream: TcpStream,
     local: &LocalIdentity,
@@ -210,9 +350,19 @@ fn handle_incoming_stream(
 ) -> Result<HandshakeResult> {
     configure_stream(&stream)?;
     let envelope = read_envelope(&mut stream)?;
+    handle_incoming_hello_envelope(&mut stream, envelope, is_trusted, local, device_name)
+}
+
+fn handle_incoming_hello_envelope(
+    stream: &mut TcpStream,
+    envelope: ProtocolEnvelope,
+    is_trusted: impl Fn(&HelloPayload) -> Result<bool>,
+    local: &LocalIdentity,
+    device_name: &str,
+) -> Result<HandshakeResult> {
     if envelope.message_type != MESSAGE_HELLO {
         write_close(
-            &mut stream,
+            stream,
             &local.device_id,
             CloseReason::InvalidMessage,
             "sync peer must start with hello",
@@ -223,7 +373,7 @@ fn handle_incoming_stream(
     let remote: HelloPayload = envelope.decode_payload()?;
     if !remote.supports_sync_v1() {
         write_close(
-            &mut stream,
+            stream,
             &local.device_id,
             CloseReason::UnsupportedVersion,
             "sync protocol version is not supported",
@@ -235,7 +385,7 @@ fn handle_incoming_stream(
 
     if !is_trusted(&remote)? {
         write_close(
-            &mut stream,
+            stream,
             &local.device_id,
             CloseReason::UntrustedDevice,
             "sync peer is not paired",
@@ -245,7 +395,7 @@ fn handle_incoming_stream(
 
     let local_hello = local_hello(local, device_name);
     write_envelope(
-        &mut stream,
+        stream,
         &ProtocolEnvelope::new_json(MESSAGE_HELLO, &local.device_id, local_hello)?,
     )?;
 
@@ -255,6 +405,78 @@ fn handle_incoming_stream(
         negotiated_version: ENVELOPE_VERSION,
         capabilities: remote.capabilities,
     })
+}
+
+fn handle_pairing_request(
+    app: &AppHandle,
+    stream: &mut TcpStream,
+    remote_addr: SocketAddr,
+    envelope: ProtocolEnvelope,
+    local: &LocalIdentity,
+    device_name: &str,
+) -> Result<()> {
+    let request: PairingRequestPayload = envelope.decode_payload()?;
+    let peer = PairingPeer {
+        device_id: request.device_id,
+        display_name: request.device_name,
+        platform: request.platform,
+        public_key: Some(request.public_key),
+    };
+    let local_nonce = uuid::Uuid::new_v4().to_string();
+    let session = app
+        .state::<PairingState>()
+        .create_incoming_protocol_session(
+            peer,
+            local,
+            request.session_id.clone(),
+            local_nonce.clone(),
+            request.nonce,
+        )?;
+    app.state::<PairingState>().set_peer_address(
+        &session.session_id,
+        PeerAddress::DirectTcp {
+            host: remote_addr.ip().to_string(),
+            port: DEFAULT_DIRECT_TCP_PORT,
+        }
+        .to_string(),
+    )?;
+    emit_pairing_requested(app, &session);
+    write_envelope(
+        stream,
+        &ProtocolEnvelope::new_json(
+            MESSAGE_PAIRING_RESPONSE,
+            &local.device_id,
+            PairingResponsePayload {
+                session_id: request.session_id,
+                device_id: local.device_id.clone(),
+                device_name: normalized_device_name(device_name),
+                platform: current_platform(),
+                public_key: local.public_key.clone(),
+                nonce: local_nonce,
+            },
+        )?,
+    )
+}
+
+fn handle_pairing_approval(
+    app: &AppHandle,
+    envelope: ProtocolEnvelope,
+    pool: &SqlitePool,
+) -> Result<()> {
+    let approval: PairingApprovePayload = envelope.decode_payload()?;
+    let state = app.state::<PairingState>();
+    state.mark_remote_approved(
+        &approval.session_id,
+        &approval.device_id,
+        approval.verification_code.as_deref(),
+    )?;
+    if block_on_pairing_commit(&state, pool, &approval.session_id)?.is_some() {
+        emit_sync_devices_updated(app);
+    }
+
+    let session = state.get_session(&approval.session_id)?;
+    emit_pairing_updated(app, &session);
+    Ok(())
 }
 
 async fn is_trusted_peer(pool: &SqlitePool, hello: &HelloPayload) -> Result<bool> {
@@ -271,6 +493,36 @@ fn block_on_trust_check(pool: &SqlitePool, hello: &HelloPayload) -> Result<bool>
         .build()
         .context("failed to create sync transport trust-check runtime")?
         .block_on(is_trusted_peer(pool, hello))
+}
+
+fn block_on_pairing_commit(
+    state: &PairingState,
+    pool: &SqlitePool,
+    session_id: &str,
+) -> Result<Option<store::SyncDevice>> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to create sync pairing commit runtime")?
+        .block_on(state.commit_trust_if_ready(pool, session_id))
+}
+
+fn emit_pairing_requested(app: &AppHandle, session: &PairingSession) {
+    if let Err(err) = app.emit(SYNC_PAIRING_REQUESTED_EVENT, session) {
+        log::warn!("emit sync pairing request failed: {err}");
+    }
+}
+
+fn emit_pairing_updated(app: &AppHandle, session: &PairingSession) {
+    if let Err(err) = app.emit(SYNC_PAIRING_UPDATED_EVENT, session) {
+        log::warn!("emit sync pairing update failed: {err}");
+    }
+}
+
+fn emit_sync_devices_updated(app: &AppHandle) {
+    if let Err(err) = app.emit(SYNC_DEVICES_UPDATED_EVENT, ()) {
+        log::warn!("emit sync devices update failed: {err}");
+    }
 }
 
 fn read_envelope(stream: &mut TcpStream) -> Result<ProtocolEnvelope> {
@@ -373,6 +625,16 @@ fn normalized_device_name(value: &str) -> String {
     "EcoPaste Device".to_owned()
 }
 
+#[cfg(target_os = "macos")]
+fn current_platform() -> Platform {
+    Platform::Macos
+}
+
+#[cfg(target_os = "windows")]
+fn current_platform() -> Platform {
+    Platform::Windows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +659,53 @@ mod tests {
             algorithm: "ed25519".to_owned(),
             created_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn loopback_pairing_request_exchanges_peer_identity() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            configure_stream(&stream).unwrap();
+            let envelope = read_envelope(&mut stream).unwrap();
+            assert_eq!(envelope.message_type, MESSAGE_PAIRING_REQUEST);
+            let request: PairingRequestPayload = envelope.decode_payload().unwrap();
+            assert_eq!(request.device_id, "device-a");
+
+            write_envelope(
+                &mut stream,
+                &ProtocolEnvelope::new_json(
+                    MESSAGE_PAIRING_RESPONSE,
+                    "device-b",
+                    PairingResponsePayload {
+                        session_id: request.session_id,
+                        device_id: "device-b".to_owned(),
+                        device_name: "Peer".to_owned(),
+                        platform: Platform::Macos,
+                        public_key: "pub-b".to_owned(),
+                        nonce: "nonce-b".to_owned(),
+                    },
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        });
+
+        let exchange = request_pairing(
+            &PeerAddress::DirectTcp {
+                host: addr.ip().to_string(),
+                port: addr.port(),
+            },
+            &local_identity(),
+            "Local",
+        )
+        .unwrap();
+        server.join().unwrap();
+
+        assert_eq!(exchange.peer.device_id, "device-b");
+        assert_eq!(exchange.peer.public_key.as_deref(), Some("pub-b"));
+        assert_eq!(exchange.peer_nonce, "nonce-b");
     }
 
     async fn trust_remote(pool: &SqlitePool) {

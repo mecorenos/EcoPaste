@@ -7,9 +7,13 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::core::{AppError, Result};
+use crate::db::models::Platform;
 
 pub const ENVELOPE_VERSION: u16 = 1;
 pub const MESSAGE_HELLO: &str = "hello";
+pub const MESSAGE_PAIRING_APPROVE: &str = "pairing.approve";
+pub const MESSAGE_PAIRING_REQUEST: &str = "pairing.request";
+pub const MESSAGE_PAIRING_RESPONSE: &str = "pairing.response";
 pub const MESSAGE_CONTROL_CLOSE: &str = "control.close";
 pub const MESSAGE_SYNC_DELTA: &str = "sync.delta";
 pub const MESSAGE_SYNC_ACK: &str = "sync.ack";
@@ -53,6 +57,36 @@ pub struct HelloPayload {
     pub capabilities: Vec<String>,
     pub highest_sync_schema: u16,
     pub transport_kind: TransportKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingRequestPayload {
+    pub session_id: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: Platform,
+    pub public_key: String,
+    pub nonce: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingResponsePayload {
+    pub session_id: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: Platform,
+    pub public_key: String,
+    pub nonce: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingApprovePayload {
+    pub session_id: String,
+    pub device_id: String,
+    pub verification_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -179,6 +213,26 @@ mod tests {
 
         assert_eq!(decoded.device_id, "device-a");
         assert!(decoded.supports_sync_v1());
+    }
+
+    #[test]
+    fn pairing_request_round_trips_through_envelope() {
+        let payload = PairingRequestPayload {
+            session_id: "session-a".to_owned(),
+            device_id: "device-a".to_owned(),
+            device_name: "Work PC".to_owned(),
+            platform: Platform::Windows,
+            public_key: "pub-a".to_owned(),
+            nonce: "nonce-a".to_owned(),
+        };
+        let envelope =
+            ProtocolEnvelope::new_json(MESSAGE_PAIRING_REQUEST, "device-a", payload.clone())
+                .unwrap();
+
+        let decoded: PairingRequestPayload = envelope.decode_payload().unwrap();
+
+        assert_eq!(envelope.message_type, MESSAGE_PAIRING_REQUEST);
+        assert_eq!(decoded, payload);
     }
 
     #[test]

@@ -55,19 +55,26 @@ pub async fn request_device_pairing(
     validate_device_id(&device_id)?;
     ensure_sync_enabled(&app)?;
     let identity = sync::device::IdentityStore::new(&app)?.load_or_create()?;
+    let settings = app.state::<SettingsStore>().snapshot();
     let discovered = discovery
         .find_device(&device_id)
         .ok_or_else(|| AppError::Other(anyhow::anyhow!("sync device is no longer nearby")))?;
-    let peer = sync::pairing::PairingPeer {
-        device_id: discovered.device_id,
-        display_name: discovered.display_name,
-        platform: discovered.platform,
-        public_key: None,
-    };
+    let address = peer_address_from_discovered(&discovered)?;
+    let address_for_state = address.to_string();
+    let exchange =
+        sync::transport::request_pairing(&address, &identity, &settings.sync.device_name)?;
 
     let session = app
         .state::<sync::pairing::PairingState>()
-        .request_pairing(peer, &identity)?;
+        .create_outgoing_protocol_session(
+            exchange.peer,
+            &identity,
+            exchange.session_id,
+            exchange.local_nonce,
+            exchange.peer_nonce,
+        )?;
+    app.state::<sync::pairing::PairingState>()
+        .set_peer_address(&session.session_id, address_for_state)?;
     emit_pairing_updated(&app, &session);
     Ok(session)
 }
@@ -77,10 +84,11 @@ pub async fn approve_device_pairing(
     app: AppHandle,
     decision: PairingDecision,
     db: State<'_, DatabaseState>,
+    discovery: State<'_, sync::discovery::DiscoveryState>,
 ) -> Result<PairingSession> {
     validate_session_id(&decision.session_id)?;
     let state = app.state::<sync::pairing::PairingState>();
-    let session = state.approve(&decision.session_id, decision.verification_code.as_deref())?;
+    state.approve(&decision.session_id, decision.verification_code.as_deref())?;
     let pool = db.pool().await;
     if state
         .commit_trust_if_ready(&pool, &decision.session_id)
@@ -90,6 +98,9 @@ pub async fn approve_device_pairing(
         emit_sync_devices_updated(&app);
     }
 
+    let session = state.get_session(&decision.session_id)?;
+    send_pairing_approval_to_peer(&app, &discovery, &session)?;
+    let session = state.get_session(&decision.session_id)?;
     emit_pairing_updated(&app, &session);
     Ok(session)
 }
@@ -171,6 +182,58 @@ async fn sync_status(
         paired_device_count,
         discovered_device_count: discovery.count_devices(),
     })
+}
+
+fn send_pairing_approval_to_peer(
+    app: &AppHandle,
+    discovery: &sync::discovery::DiscoveryState,
+    session: &PairingSession,
+) -> Result<()> {
+    let peer_device_id = session
+        .peer_device_id
+        .as_deref()
+        .ok_or_else(|| AppError::Other(anyhow::anyhow!("pairing peer is required")))?;
+    let address = pairing_session_address(app, discovery, session, peer_device_id)?;
+    let identity = sync::device::IdentityStore::new(app)?.load_or_create()?;
+    sync::transport::send_pairing_approval(&address, &identity, session)
+}
+
+fn pairing_session_address(
+    app: &AppHandle,
+    discovery: &sync::discovery::DiscoveryState,
+    session: &PairingSession,
+    peer_device_id: &str,
+) -> Result<sync::discovery::PeerAddress> {
+    if let Some(address) = app
+        .state::<sync::pairing::PairingState>()
+        .peer_address(&session.session_id)?
+    {
+        return sync::discovery::PeerAddress::parse(&address);
+    }
+
+    let discovered = discovery
+        .find_device(peer_device_id)
+        .ok_or_else(|| AppError::Other(anyhow::anyhow!("sync device is no longer nearby")))?;
+    peer_address_from_discovered(&discovered)
+}
+
+fn peer_address_from_discovered(
+    discovered: &sync::DiscoveredDevice,
+) -> Result<sync::discovery::PeerAddress> {
+    let address = discovered
+        .addresses
+        .iter()
+        .find(|value| !value.trim().is_empty())
+        .map(String::as_str)
+        .or_else(|| {
+            if discovered.address.trim().is_empty() {
+                None
+            } else {
+                Some(discovered.address.as_str())
+            }
+        })
+        .ok_or_else(|| AppError::Other(anyhow::anyhow!("sync device has no usable address")))?;
+    sync::discovery::PeerAddress::parse(address)
 }
 
 fn validate_device_id(device_id: &str) -> Result<()> {

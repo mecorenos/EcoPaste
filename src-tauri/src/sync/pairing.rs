@@ -68,6 +68,7 @@ struct PairingRecord {
     expires_at: DateTime<Utc>,
     verification_code: Option<String>,
     transcript_hash: Option<String>,
+    peer_address: Option<String>,
     local_approved: bool,
     remote_approved: bool,
 }
@@ -93,6 +94,7 @@ impl PairingState {
             expires_at: now + session_ttl(),
             verification_code: None,
             transcript_hash: None,
+            peer_address: None,
             local_approved: false,
             remote_approved: false,
         };
@@ -132,6 +134,7 @@ impl PairingState {
             expires_at: now + session_ttl(),
             verification_code,
             transcript_hash,
+            peer_address: None,
             local_approved: false,
             remote_approved: false,
         };
@@ -146,13 +149,67 @@ impl PairingState {
         local_nonce: String,
         peer_nonce: String,
     ) -> Result<PairingSession> {
+        self.create_protocol_session_with_direction(
+            PairingDirection::Incoming,
+            peer,
+            local,
+            Uuid::new_v4().to_string(),
+            local_nonce,
+            peer_nonce,
+        )
+    }
+
+    pub fn create_incoming_protocol_session(
+        &self,
+        peer: PairingPeer,
+        local: &LocalIdentity,
+        session_id: String,
+        local_nonce: String,
+        peer_nonce: String,
+    ) -> Result<PairingSession> {
+        self.create_protocol_session_with_direction(
+            PairingDirection::Incoming,
+            peer,
+            local,
+            session_id,
+            local_nonce,
+            peer_nonce,
+        )
+    }
+
+    pub fn create_outgoing_protocol_session(
+        &self,
+        peer: PairingPeer,
+        local: &LocalIdentity,
+        session_id: String,
+        local_nonce: String,
+        peer_nonce: String,
+    ) -> Result<PairingSession> {
+        self.create_protocol_session_with_direction(
+            PairingDirection::Outgoing,
+            peer,
+            local,
+            session_id,
+            local_nonce,
+            peer_nonce,
+        )
+    }
+
+    fn create_protocol_session_with_direction(
+        &self,
+        direction: PairingDirection,
+        peer: PairingPeer,
+        local: &LocalIdentity,
+        session_id: String,
+        local_nonce: String,
+        peer_nonce: String,
+    ) -> Result<PairingSession> {
         let peer_public_key = peer
             .public_key
             .clone()
             .ok_or_else(|| AppError::Other(anyhow!("peer public key is required")))?;
         let now = Utc::now();
         self.check_rate_limit(&peer.device_id, now)?;
-        let session_id = Uuid::new_v4().to_string();
         let transcript = PairingTranscript {
             session_id: session_id.clone(),
             local_device_id: local.device_id.clone(),
@@ -166,12 +223,13 @@ impl PairingState {
         let verification_code = verification_code_from_hash(&transcript_hash);
         let record = PairingRecord {
             session_id,
-            direction: PairingDirection::Incoming,
+            direction,
             status: PairingSessionStatus::Pending,
             peer: Some(peer),
             expires_at: now + session_ttl(),
             verification_code: Some(verification_code),
             transcript_hash: Some(transcript_hash),
+            peer_address: None,
             local_approved: false,
             remote_approved: false,
         };
@@ -203,15 +261,67 @@ impl PairingState {
         })
     }
 
-    pub fn mark_remote_approved(&self, session_id: &str) -> Result<PairingSession> {
+    pub fn mark_remote_approved(
+        &self,
+        session_id: &str,
+        peer_device_id: &str,
+        verification_code: Option<&str>,
+    ) -> Result<PairingSession> {
         self.update_record(session_id, |record, now| {
             ensure_approvable(record, now)?;
+            let peer = record
+                .peer
+                .as_ref()
+                .ok_or_else(|| AppError::Other(anyhow!("pairing peer is required")))?;
+            if peer.device_id != peer_device_id {
+                return Err(AppError::Other(anyhow!(
+                    "pairing approval does not match this session"
+                )));
+            }
+
+            if let Some(received_code) = verification_code {
+                let actual = record.verification_code.as_deref().ok_or_else(|| {
+                    AppError::Other(anyhow!("pairing verification code is not ready"))
+                })?;
+                if actual != received_code.trim() {
+                    return Err(AppError::Other(anyhow!(
+                        "pairing verification code does not match"
+                    )));
+                }
+            }
+
             record.remote_approved = true;
             if record.local_approved {
                 record.status = PairingSessionStatus::Approved;
             }
             Ok(())
         })
+    }
+
+    pub fn get_session(&self, session_id: &str) -> Result<PairingSession> {
+        let now = Utc::now();
+        let mut sessions = self.sessions.write().expect("pairing sessions poisoned");
+        let record = sessions
+            .get_mut(session_id)
+            .ok_or_else(|| AppError::Other(anyhow!("pairing session was not found")))?;
+        expire_if_needed(record, now);
+        Ok(record_to_session(record, now))
+    }
+
+    pub fn set_peer_address(&self, session_id: &str, address: String) -> Result<()> {
+        self.update_record(session_id, |record, _now| {
+            record.peer_address = Some(address);
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    pub fn peer_address(&self, session_id: &str) -> Result<Option<String>> {
+        let sessions = self.sessions.read().expect("pairing sessions poisoned");
+        let record = sessions
+            .get(session_id)
+            .ok_or_else(|| AppError::Other(anyhow!("pairing session was not found")))?;
+        Ok(record.peer_address.clone())
     }
 
     pub fn reject(&self, session_id: &str) -> Result<PairingSession> {
@@ -352,15 +462,28 @@ impl PairingState {
 }
 
 pub fn transcript_hash(transcript: &PairingTranscript) -> String {
+    let mut participants = [
+        (
+            transcript.local_device_id.as_str(),
+            transcript.local_public_key.as_str(),
+            transcript.local_nonce.as_str(),
+        ),
+        (
+            transcript.peer_device_id.as_str(),
+            transcript.peer_public_key.as_str(),
+            transcript.peer_nonce.as_str(),
+        ),
+    ];
+    participants.sort_by(|left, right| left.0.cmp(right.0));
+
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"ecopaste-pairing-transcript-v1");
     hash_field(&mut hasher, &transcript.session_id);
-    hash_field(&mut hasher, &transcript.local_device_id);
-    hash_field(&mut hasher, &transcript.local_public_key);
-    hash_field(&mut hasher, &transcript.local_nonce);
-    hash_field(&mut hasher, &transcript.peer_device_id);
-    hash_field(&mut hasher, &transcript.peer_public_key);
-    hash_field(&mut hasher, &transcript.peer_nonce);
+    for (device_id, public_key, nonce) in participants {
+        hash_field(&mut hasher, device_id);
+        hash_field(&mut hasher, public_key);
+        hash_field(&mut hasher, nonce);
+    }
     hasher.finalize().to_hex().to_string()
 }
 
@@ -474,6 +597,33 @@ mod tests {
     }
 
     #[test]
+    fn transcript_verification_code_is_symmetric_for_both_devices() {
+        let local_view = PairingTranscript {
+            session_id: "session-a".to_owned(),
+            local_device_id: "device-a".to_owned(),
+            local_public_key: "pub-a".to_owned(),
+            local_nonce: "nonce-a".to_owned(),
+            peer_device_id: "device-b".to_owned(),
+            peer_public_key: "pub-b".to_owned(),
+            peer_nonce: "nonce-b".to_owned(),
+        };
+        let peer_view = PairingTranscript {
+            session_id: "session-a".to_owned(),
+            local_device_id: "device-b".to_owned(),
+            local_public_key: "pub-b".to_owned(),
+            local_nonce: "nonce-b".to_owned(),
+            peer_device_id: "device-a".to_owned(),
+            peer_public_key: "pub-a".to_owned(),
+            peer_nonce: "nonce-a".to_owned(),
+        };
+
+        assert_eq!(
+            verification_code_from_transcript(&local_view),
+            verification_code_from_transcript(&peer_view)
+        );
+    }
+
+    #[test]
     fn transcript_mismatch_changes_verification_code() {
         let mut transcript = PairingTranscript {
             session_id: "session-a".to_owned(),
@@ -578,7 +728,13 @@ mod tests {
             .unwrap()
             .is_none());
 
-        state.mark_remote_approved(&session.session_id).unwrap();
+        state
+            .mark_remote_approved(
+                &session.session_id,
+                "device-b",
+                session.verification_code.as_deref(),
+            )
+            .unwrap();
         let device = state
             .commit_trust_if_ready(&pool, &session.session_id)
             .await
